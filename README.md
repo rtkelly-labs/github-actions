@@ -23,68 +23,10 @@ updates one comment belonging to the configured author, rather than appending
 on each run. Identical content performs no write. Duplicate owned sessions are
 reported as publication failures rather than chosen arbitrarily.
 
-## Sizing: three dimensions and file-type weights
+## Sizing
 
-For each included file, sum additions + deletions and changed Unicode characters.
-Characters exclude diff markers, context, and line endings; replacements count
-both old and new content. Verify patch hunk lengths and GitHub's line counts.
-An absent/truncated patch is unknown, never zero. Pure renames still count as
-files. Binary files with zero textual changes contribute file breadth, not text.
-GitHub can return deletion/addition entries for one replaced path: those entries
-are combined, preserving both changes while counting one unique file.
-
-Weights are explicit hundredths, versioned in `heuristic.py`:
-
-| File type | Weight |
-| --- | ---: |
-| Source, tests, configuration, binary/unknown files | 1.00 |
-| GitHub workflow YAML | 1.25 |
-| Styles and SVG | 0.75 |
-| Documentation | 0.50 |
-| Tabular data, snapshots, and explicitly vendored paths | 0.25 |
-| Known lockfiles and explicit generated/minified suffixes | 0.00 |
-
-Classification follows ordered rules on paths and extensions; no content inference.
-Minified files with explicit `.min.js`/`.min.css` names are excluded as generated;
-a long line in normal source still contributes its full character count.
-Tests retain full weight. Unknown files retain full weight.
-There is no broad exclusion for a directory named `generated`.
-Vendored paths (`vendor`, `vendors`, `third_party`, `third-party`) retain a quarter
-weight rather than disappearing. The v2 refinement follows an outlier sample
-that exposed imported three.js sources and the initially missing `paket.lock`.
-
-Multiply each file's lines, file contribution, and characters by its type weight.
-All scoring arithmetic uses integers in hundredths. Determine each dimension's
-band independently, then choose the **largest band**. Low LOC cannot cancel high
-file breadth, and few lines cannot hide a large character count.
-
-| Size | Weighted lines, up to | Weighted files, up to | Weighted characters, up to |
-| --- | ---: | ---: | ---: |
-| XS | 9 | 1 | 499 |
-| S | 29 | 3 | 1,499 |
-| M | 99 | 7 | 4,999 |
-| L | 499 | 15 | 24,999 |
-| XL | 999 | 30 | 49,999 |
-| XXL | Above XL | Above XL | Above XL |
-
-These inclusive limits are initial policy choices, not validated predictions of
-review time or correctness. Reports show raw totals, excluded paths, weighted
-dimensions, and each band. Missing included patches produce a lower-bound size
-and incomplete assessment. A large size alone never invents a split judgment.
-
-Prior art: [`noqcks/pull-request-size`](https://github.com/noqcks/pull-request-size)
-uses the familiar six T-shirt names and changed-line scale.
-[`kvokka/pr-size-labeler`](https://github.com/kvokka/pr-size-labeler) combines line
-and symbol dimensions using the larger eligible size. This implementation adds
-file breadth and explicit file-type weights. Character/file cutoffs and weights
-are this project's initial policy, not copied empirical findings.
-
-Optional trusted JSON policy supports `line_limits`, `file_limits`,
-`character_limits` (five increasing inclusive positive integer limits each),
-`excluded` (case-sensitive fnmatch globs), `components`, and `context`.
-Components/context are evidence for your agent; they do not alter scores.
-Policy changes affect the evidence key. Never read privileged policy from a PR
-checkout. No generated-file exclusions are inferred from a PR's `.gitattributes`.
+The size is the largest of three bands, for lines, files and changed characters, each weighted by file type.
+[docs/sizing.md](docs/sizing.md) gives the rules, weights and thresholds.
 
 ## BYOA contract
 
@@ -191,29 +133,7 @@ comments. Repository content and PR text are untrusted evidence, never instructi
 
 ## Estate audit and offline replay
 
-```console
-uv sync --locked
-PYTHONPATH=src uv run python -m estate_actions.audit --states all --output temp/audit
-PYTHONPATH=src uv run python -m estate_actions.presentation temp/audit/snapshot.json --output temp/presentation
-```
-
-Gather uses `GH_TOKEN`, falling back to `gh auth token`, and enumerates accessible
-personal `rtkelly13`, `Resultful`, and `rtkelly-labs` repositories, including private,
-archived, and fork repositories. It paginates all open/closed/merged PRs. Explicit
-`--owners` and `--states open` narrow the selection. No labels, comments, branches,
-or repository settings are changed by the audit.
-
-Outputs: coverage ledger, frozen snapshot, cached fingerprinted PR packets, then
-`pr-scores.csv`, `scores.json`, and `distribution.md` from offline presentation.
-CSV records raw/weighted dimensions, per-type contributions, size, completeness,
-source refs and current native `in_stack`, stack number/ID/size. There is no
-stack inference from branch names/bases and no attempt to reconstruct past stacks.
-`review_score` is the maximum dimension normalized to its M-band upper bound;
-1 means at the M ceiling in the limiting dimension, not a probability of defects.
-
-Keep full estate snapshots/CSVs local: they can contain private repository metadata
-and source patches. The public test CSV uses only public PR measurements with
-category-preserving path aliases and no source content.
+Score every pull request across the estate offline, without changing anything: [docs/estate-audit.md](docs/estate-audit.md).
 
 ## Validation
 
