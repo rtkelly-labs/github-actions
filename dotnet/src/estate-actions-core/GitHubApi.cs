@@ -109,7 +109,8 @@ internal sealed partial class GitHubApi
         await EnsureSuccess(response, $"delete release {id}", ct).ConfigureAwait(false);
     }
 
-    /// <summary><c>git/ref/tags/{tag}</c>: 404 is absent; any other failure throws rather than being read as absent.</summary>
+    /// <summary><c>git/ref/tags/{tag}</c>: 404 is absent; any other failure throws rather than being read as absent.
+    /// An annotated tag's ref names a tag object, so that is followed to what it tags.</summary>
     public async Task<TagState> GetTagAsync(string tag, CancellationToken ct)
     {
         using var response = await GetAsync(
@@ -118,7 +119,16 @@ internal sealed partial class GitHubApi
             return new TagState(false, null);
         await EnsureSuccess(response, $"read the tag {tag}", ct).ConfigureAwait(false);
         var gitRef = await Read(response, ActionsJson.Default.GitRef, $"the tag {tag}", ct).ConfigureAwait(false);
-        return new TagState(true, gitRef.Object?.Sha);
+        var target = gitRef.Object;
+        // A tag object can tag another one; a few levels is more than anyone makes.
+        for (var depth = 0; target is { Type: "tag", Sha: { } sha } && depth < 5; depth++)
+        {
+            using var tagResponse = await GetAsync(
+                () => new HttpRequestMessage(HttpMethod.Get, $"repos/{_repo}/git/tags/{Uri.EscapeDataString(sha)}"), ct).ConfigureAwait(false);
+            await EnsureSuccess(tagResponse, $"read the tag object of {tag}", ct).ConfigureAwait(false);
+            target = (await Read(tagResponse, ActionsJson.Default.GitRef, $"the tag object of {tag}", ct).ConfigureAwait(false)).Object;
+        }
+        return new TagState(true, target?.Sha);
     }
 
     /// <summary>A file's bytes at a commit, through the contents API. The bytes are data; nothing here runs them.</summary>

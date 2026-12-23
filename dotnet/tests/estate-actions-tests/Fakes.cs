@@ -29,6 +29,9 @@ internal sealed class FakeGitHub : HttpMessageHandler
 
     public Dictionary<string, string> Tags { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>Tag objects (annotated tags) by their own sha, and the commit each one tags.</summary>
+    public Dictionary<string, string> TagObjects { get; } = new(StringComparer.Ordinal);
+
     public Dictionary<(string Path, string Ref), string> Files { get; } = [];
 
     public List<RecordedRequest> Requests { get; } = [];
@@ -127,9 +130,12 @@ internal sealed class FakeGitHub : HttpMessageHandler
                 return Json(HttpStatusCode.NotFound, """{"message":"Not Found"}""");
             }
             return Tags.TryGetValue(tag, out var sha)
-                ? Json(HttpStatusCode.OK, $$"""{"ref":"refs/tags/{{tag}}","object":{"sha":"{{sha}}","type":"commit"} }""")
+                ? Json(HttpStatusCode.OK, $$"""{"ref":"refs/tags/{{tag}}","object":{"sha":"{{sha}}","type":"{{(TagObjects.ContainsKey(sha) ? "tag" : "commit")}}"} }""")
                 : Json(HttpStatusCode.NotFound, """{"message":"Not Found"}""");
         }
+        if (rest.StartsWith("git/tags/", StringComparison.Ordinal) && method == HttpMethod.Get
+            && TagObjects.TryGetValue(rest["git/tags/".Length..], out var tagged))
+            return Json(HttpStatusCode.OK, $$"""{"object":{"sha":"{{tagged}}","type":"commit"} }""");
         if (rest.StartsWith("contents/", StringComparison.Ordinal) && method == HttpMethod.Get)
         {
             var file = Uri.UnescapeDataString(rest["contents/".Length..]);

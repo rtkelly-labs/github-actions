@@ -474,6 +474,20 @@ public sealed class ReleaseFinalizeTests
         Assert.Equal(error, Assert.Single(host.Errors));
     }
 
+    [Theory]
+    [InlineData(Sha, 0)]
+    [InlineData(Other, 1)]
+    public async Task An_annotated_tag_is_followed_to_its_commit(string commit, int expected)
+    {
+        const string TagObject = "3333333333333333333333333333333333333333";
+        var github = new FakeGitHub();
+        github.Seed(Tag, Sha, draft: false);
+        github.Tags[Tag] = TagObject;
+        github.TagObjects[TagObject] = commit;
+
+        Assert.Equal(expected, await Run.Command(Commands.Finalize, Host(), github));
+    }
+
     [Fact]
     public async Task An_already_published_release_that_targets_a_branch_only_needs_its_tag()
     {

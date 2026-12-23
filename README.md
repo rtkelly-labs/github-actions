@@ -270,7 +270,7 @@ steps:
 | Action | Inputs | Outputs | Behaviour |
 | --- | --- | --- | --- |
 | `release-check-artifacts` | `plan`, `sha`, `artifacts` (default `artifacts`) | none | The tree holds exactly `<key>/<id>.<version>.nupkg` and `.snupkg` for each plan entry, and each `.nupkg`'s nuspec records `<repository commit="sha">`. |
-| `release-draft` | `tag`, `sha`, `title`, `notes`, `prerelease`, `token`, `repository` | `release-id` | Refuses if the tag has any release. Creates a draft at `sha` (a draft creates no tag), then polls the release list until its own draft appears (60s cap, after which it deletes the draft and fails). If any other release for the tag is listed by then, it deletes its own draft and fails, so racing runs back out instead of leaving two drafts. |
+| `release-draft` | `tag`, `sha`, `title`, `notes`, `prerelease`, `token`, `repository` | `release-id` | Refuses if the tag has any release. Creates a draft at `sha` (a draft creates no tag), then polls the release list until its own draft appears (12 checks 5s apart; request time and any rate-limit wait GitHub asks for come on top). Any failure after creating the draft deletes it. If any other release for the tag is listed by then, it deletes its own draft and fails, so racing runs back out instead of leaving two drafts. |
 | `release-finalize` | `tag`, `discard`, `token`, `repository` | `outcome`: `published`, `already-published`, `not-public`, `discarded` | Needs exactly one draft and no existing tag. Reads `.github/release-packages.json` at the draft commit through the contents API, then the nuspec on nuget.org (under the normalized version): 200 is public, 404 is not (a no-op), anything else fails. The nuspec's repository commit must equal the draft's `target_commitish`, and no draft of a `depends_on` package may be pending at the same commit. It then PATCHes `tag_name`, `draft=false`, `prerelease` and `make_latest = !prerelease`, and reads the tag back. The tag lands at the draft commit even if `main` moved on. `discard: true` deletes the draft, refused once the version is public. If the release is already published, it only checks that the tag exists and, when the release targets a commit, points at it. |
 
 Facts the implementation relies on, each covered by a unit test against a faked GitHub and nuget.org:
@@ -309,7 +309,7 @@ Binaries carry build provenance attestations:
    it) to run checks.
 3. Callers pin **B** (or any later commit that keeps those checksums).
 
-The `pinned-source` CI job fails a PR that changes `dist/checksums.txt` while `dotnet/` differs from
+The `pinned-source` CI job fails a PR or merge group that changes `dist/checksums.txt` while `dotnet/` differs from
 the recorded source commit. That catches a pin PR merged after other `dotnet/` changes landed, which
 would leave a commit whose sources are newer than its binaries. Until the first release,
 `dist/checksums.txt` pins nothing and the release actions refuse to run.
@@ -329,6 +329,11 @@ to `dotnet test`. CI runs the Native AOT publish for every platform, with trimmi
 warnings as errors, then smoke-tests each binary through the composite actions. Set
 `ESTATE_ACTIONS_IT_REPO` (a scratch `owner/name` you can write) and `GITHUB_TOKEN` to run the
 opt-in integration test against real GitHub. It deletes only the releases and tags it creates.
+The scratch repository needs this `.github/release-packages.json` on its default branch:
+
+```json
+{"packages":{"Demo":{"package_id":"Demo.Pkg","depends_on":[]}}}
+```
 
 #### Runner images
 

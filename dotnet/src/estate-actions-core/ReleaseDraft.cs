@@ -29,6 +29,22 @@ internal sealed class ReleaseDraft(GitHubApi github, IActionHost host, Func<Time
 
         var created = await github.CreateReleaseAsync(
             new CreateReleaseRequest(tag, sha, title, notes, Draft: true, prerelease), ct).ConfigureAwait(false);
+        try
+        {
+            await Settle(created, tag, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await TakeBack(created.Id, tag).ConfigureAwait(false);
+            throw;
+        }
+        host.Report($"- Drafted `{tag}` at `{sha}`.");
+        return 0;
+    }
+
+    /// <summary>Returns once the new draft is listed as the tag's only release; throws if that can't be shown.</summary>
+    private async Task Settle(Release created, string tag, CancellationToken ct)
+    {
         if (created.TagName != tag)
             throw new ActionFailure($"GitHub created the draft as {created.TagName}, not {tag}.");
         host.Output("release-id", created.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -44,18 +60,27 @@ internal sealed class ReleaseDraft(GitHubApi github, IActionHost host, Func<Time
             await delay(ListInterval, ct).ConfigureAwait(false);
         }
         if (!listed.Exists(r => r.Id == created.Id))
-        {
-            // Left behind, it would block every later run for the tag, or sit beside a racing run's draft.
-            await github.DeleteReleaseAsync(created.Id, ct).ConfigureAwait(false);
-            throw new ActionFailure($"the draft {created.Id} for {tag} never appeared in the release list; deleted it.");
-        }
+            throw new ActionFailure($"the draft {created.Id} for {tag} never appeared in the release list.");
         if (listed.Count != 1)
+            throw new ActionFailure($"{tag} has more than one release ({Describe(listed)}); backing out this run's draft {created.Id}.");
+    }
+
+    /// <summary>
+    /// Deletes this run's own draft after a failure. Left behind, it would block every later run for the tag, or sit
+    /// beside a racing run's draft. A failed delete is reported without hiding the failure that led here.
+    /// </summary>
+    private async Task TakeBack(long id, string tag)
+    {
+        try
         {
-            await github.DeleteReleaseAsync(created.Id, ct).ConfigureAwait(false);
-            throw new ActionFailure($"{tag} has more than one release ({Describe(listed)}); deleted this run's draft {created.Id}.");
+            // Not the run's token: a cancelled run must still clean up. The client's own timeout bounds this.
+            await github.DeleteReleaseAsync(id, CancellationToken.None).ConfigureAwait(false);
+            host.Info($"Deleted this run's draft {id} for {tag}.");
         }
-        host.Report($"- Drafted `{tag}` at `{sha}`.");
-        return 0;
+        catch (Exception e) when (e is GitHubApiException or HttpRequestException or TaskCanceledException)
+        {
+            host.Error($"the draft {id} for {tag} may be left behind; delete it before releasing again: {e.Message}");
+        }
     }
 
     private async Task<List<Release>> ReleasesFor(string tag, CancellationToken ct) =>

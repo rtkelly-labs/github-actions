@@ -173,7 +173,7 @@ jobs:
 
   # A commit that changes dist/checksums.txt must carry the same dotnet/ sources the binaries were built from.
   pinned-source:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -183,7 +183,7 @@ jobs:
           fetch-depth: 0
       - name: Check binaries match source
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
           if git diff --quiet "$BASE" HEAD -- dist/checksums.txt; then

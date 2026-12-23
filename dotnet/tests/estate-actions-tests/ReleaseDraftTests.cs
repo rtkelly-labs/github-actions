@@ -136,6 +136,62 @@ public sealed class ReleaseDraftTests
     }
 
     [Fact]
+    public async Task A_list_failure_after_creating_deletes_the_draft_and_reports_the_failure()
+    {
+        var created = false;
+        var github = new FakeGitHub
+        {
+            Fault = (m, _) =>
+            {
+                created |= m == HttpMethod.Post;
+                return created && m == HttpMethod.Get ? System.Net.HttpStatusCode.ServiceUnavailable : null;
+            },
+        };
+        var host = Host();
+
+        Assert.Equal(1, await Run.Command(Commands.Draft, host, github));
+        Assert.Empty(github.Releases);
+        Assert.Equal("couldn't list releases (HTTP 503: simulated failure)", Assert.Single(host.Errors));
+    }
+
+    [Fact]
+    public async Task A_draft_that_cannot_be_deleted_is_named_beside_the_failure()
+    {
+        var github = new FakeGitHub
+        {
+            ListLag = 1000,
+            Fault = (m, _) => m == HttpMethod.Delete ? System.Net.HttpStatusCode.BadGateway : null,
+        };
+        var host = Host();
+
+        Assert.Equal(1, await Run.Command(Commands.Draft, host, github));
+        var draft = Assert.Single(github.Releases);
+        Assert.Equal(2, host.Errors.Count);
+        Assert.StartsWith($"the draft {draft.Id} for {Tag} may be left behind", host.Errors[0], StringComparison.Ordinal);
+        Assert.Contains("never appeared in the release list", host.Errors[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_cancelled_run_still_deletes_its_draft()
+    {
+        using var cancel = new CancellationTokenSource();
+        var github = new FakeGitHub { ListLag = 1000 };
+
+        // Cancelled while waiting for the draft to be listed.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Commands.RunAsync(
+            [Commands.Draft], Host(), github, new FakeNuGet(),
+            (_, c) =>
+            {
+                cancel.Cancel();
+                return Task.FromCanceled(c);
+            },
+            cancel.Token));
+
+        Assert.Single(github.Requests, r => r.Method == HttpMethod.Post);
+        Assert.Empty(github.Releases);
+    }
+
+    [Fact]
     public async Task Releases_on_a_later_page_are_seen()
     {
         var github = new FakeGitHub { PageSize = 2 };
