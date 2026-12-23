@@ -21,8 +21,12 @@ internal sealed class ReleaseFinalize(GitHubApi github, NuGetApi nuget, IActionH
 
         var all = await github.ListReleasesAsync(ct).ConfigureAwait(false);
         var releases = all.FindAll(r => r.TagName == tag);
-        if (releases.Exists(r => !r.Draft))
+        if (releases.Find(r => !r.Draft) is { } published)
         {
+            // An earlier run may have published and then failed its tag check, so check again rather than hide that.
+            // A release made by hand can target a branch, which names no commit to compare with.
+            var target = published.TargetCommitish ?? "";
+            await CheckTag(tag, ReleaseNames.CommitSha().IsMatch(target) ? target : null, ct).ConfigureAwait(false);
             host.Output("outcome", "already-published");
             host.Report($"{tag} is already published; nothing to do.");
             return 0;
@@ -85,18 +89,26 @@ internal sealed class ReleaseFinalize(GitHubApi github, NuGetApi nuget, IActionH
         var latest = draft.Prerelease ? "false" : "true";
         // Name the tag again: an edit that leaves tag_name out can turn a draft into "untagged-<hash>".
         await github.UpdateReleaseAsync(draft.Id, new UpdateReleaseRequest(tag, Draft: false, draft.Prerelease, latest), ct).ConfigureAwait(false);
-        // The new tag can take a moment to be readable; absent is retried, a wrong commit is not.
+        await CheckTag(tag, sha, ct).ConfigureAwait(false);
+        host.Output("outcome", "published");
+        host.Report($"Published {tag}: tagged at `{sha}`.");
+        return 0;
+    }
+
+    /// <summary>Fails unless the published tag exists and, when a commit is given, points at it.</summary>
+    private async Task CheckTag(string tag, string? sha, CancellationToken ct)
+    {
+        // A new tag can take a moment to be readable; absent is retried, a wrong commit is not.
         var tagged = await github.GetTagAsync(tag, ct).ConfigureAwait(false);
         for (var attempt = 1; !tagged.Exists && attempt < TagReadAttempts; attempt++)
         {
             await delay(TagReadInterval, ct).ConfigureAwait(false);
             tagged = await github.GetTagAsync(tag, ct).ConfigureAwait(false);
         }
-        if (tagged.Sha != sha)
-            throw new ActionFailure($"published, but {tag} points at {(tagged.Exists ? tagged.Sha : "nothing")}, not {sha}.");
-        host.Output("outcome", "published");
-        host.Report($"Published {tag}: tagged at `{sha}`.");
-        return 0;
+        if (!tagged.Exists)
+            throw new ActionFailure($"published, but the tag {tag} doesn't exist.");
+        if (sha is not null && tagged.Sha != sha)
+            throw new ActionFailure($"published, but {tag} points at {tagged.Sha}, not {sha}.");
     }
 
     private async Task<ManifestPackage> ManifestEntry(string key, string sha, CancellationToken ct)

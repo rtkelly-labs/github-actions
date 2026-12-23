@@ -432,6 +432,60 @@ public sealed class ReleaseFinalizeTests
         Assert.Equal("/v3-flatcontainer/demo.pkg/1.2.0-beta01/demo.pkg.nuspec", Assert.Single(nuget.Requests).Uri.AbsolutePath);
     }
 
+    [Theory]
+    [InlineData("1.0.0+build.7", "1.0.0")]
+    [InlineData("1.0.0.0", "1.0.0")]
+    [InlineData("1.0.0.4", "1.0.0.4")]
+    [InlineData("1.0", "1.0.0")]
+    [InlineData("1.02.0-RC-1.0+x-y", "1.2.0-rc-1.0")]
+    [InlineData("1.x", "1.x")]
+    public async Task A_version_is_looked_up_in_its_normalized_form(string version, string normalized)
+    {
+        var tag = $"Demo/v{version}";
+        var github = new FakeGitHub();
+        github.Manifest(Sha, Manifest);
+        github.Seed(tag, Sha);
+        var nuget = new FakeNuGet();
+        nuget.Public("Demo.Pkg", normalized, Sha);
+
+        // Live, so discard must refuse; finalize then publishes under the original tag.
+        Assert.Equal(1, await Run.Command(Commands.Finalize, Host(tag, discard: "true"), github, nuget));
+        Assert.Single(github.Releases);
+        Assert.Equal(0, await Run.Command(Commands.Finalize, Host(tag), github, nuget));
+        Assert.Equal(Sha, github.Tags[tag]);
+    }
+
+    [Theory]
+    [InlineData(Other, $"published, but {Tag} points at {Other}, not {Sha}.")]
+    [InlineData(null, $"published, but the tag {Tag} doesn't exist.")]
+    public async Task An_already_published_release_with_a_bad_tag_fails(string? taggedAt, string error)
+    {
+        var github = new FakeGitHub();
+        github.Seed(Tag, Sha, draft: false);
+        if (taggedAt is not null)
+            github.Tags[Tag] = taggedAt;
+        var host = Host();
+
+        var exit = await Run.Command(Commands.Finalize, host, github);
+
+        Assert.Equal(1, exit);
+        Assert.False(Changed(github));
+        Assert.DoesNotContain("outcome", host.Outputs.Keys);
+        Assert.Equal(error, Assert.Single(host.Errors));
+    }
+
+    [Fact]
+    public async Task An_already_published_release_that_targets_a_branch_only_needs_its_tag()
+    {
+        var github = new FakeGitHub();
+        github.Seed(Tag, "main", draft: false);
+        github.Tags[Tag] = Other;
+        var host = Host();
+
+        Assert.Equal(0, await Run.Command(Commands.Finalize, host, github));
+        Assert.Equal("already-published", host.Outputs["outcome"]);
+    }
+
     [Fact]
     public async Task Discard_must_be_true_or_false()
     {

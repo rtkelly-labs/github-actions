@@ -54,6 +54,9 @@ internal sealed class FakeGitHub : HttpMessageHandler
     /// <summary>The JSON body sent with a <see cref="Fault"/>.</summary>
     public string FaultBody { get; set; } = """{"message":"simulated failure"}""";
 
+    /// <summary>Headers sent with a <see cref="Fault"/>.</summary>
+    public Dictionary<string, string> FaultHeaders { get; } = [];
+
     /// <summary>A tag created by publishing reads as absent for this many reads.</summary>
     public int TagReadLag { get; set; }
 
@@ -79,7 +82,12 @@ internal sealed class FakeGitHub : HttpMessageHandler
         {
             Requests.Add(new RecordedRequest(request.Method, request.RequestUri, body, request.Headers.Authorization?.ToString()));
             if (Fault(request.Method, path) is { } status)
-                return Json(status, FaultBody);
+            {
+                var fault = Json(status, FaultBody);
+                foreach (var (name, value) in FaultHeaders)
+                    fault.Headers.Add(name, value);
+                return fault;
+            }
             return Route(request.Method, request.RequestUri, path, body);
         }
     }

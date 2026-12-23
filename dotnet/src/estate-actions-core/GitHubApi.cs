@@ -29,7 +29,11 @@ internal sealed partial class GitHubApi
     /// <summary>Pages followed before the release list is treated as runaway.</summary>
     public const int MaxPages = 100;
 
-    private static readonly TimeSpan MaxRetryWait = TimeSpan.FromSeconds(30);
+    /// <summary>The longest single wait. When GitHub asks for longer, the read fails rather than retrying too early.</summary>
+    public static readonly TimeSpan MaxRetryWait = TimeSpan.FromMinutes(2);
+
+    /// <summary>GitHub asks for at least a minute after a rate limit that names no wait.</summary>
+    public static readonly TimeSpan RateLimitWait = TimeSpan.FromMinutes(1);
 
     private readonly HttpClient _http;
     private readonly string _repo;
@@ -133,7 +137,7 @@ internal sealed partial class GitHubApi
 
     /// <summary>
     /// Sends a read, retrying a transient answer or a dropped connection up to <see cref="ReadAttempts"/> times.
-    /// The last answer is returned as is, for the caller to judge.
+    /// The last answer, or one asking for a wait over <see cref="MaxRetryWait"/>, is returned as is, for the caller to judge.
     /// </summary>
     private async Task<HttpResponseMessage> GetAsync(Func<HttpRequestMessage> build, CancellationToken ct)
     {
@@ -150,23 +154,40 @@ internal sealed partial class GitHubApi
                 await _delay(Backoff(attempt), ct).ConfigureAwait(false);
                 continue;
             }
-            if (attempt >= ReadAttempts || !IsTransient(response))
+            if (attempt >= ReadAttempts)
                 return response;
-            var wait = RetryAfter(response) ?? Backoff(attempt);
+            var rateLimited = await IsRateLimited(response, ct).ConfigureAwait(false);
+            if (!rateLimited && (int)response.StatusCode < 500)
+                return response;
+            var wait = RetryAfter(response) ?? (rateLimited ? RateLimitWait * attempt : Backoff(attempt));
+            if (wait > MaxRetryWait)
+                return response;
             response.Dispose();
             await _delay(wait, ct).ConfigureAwait(false);
         }
     }
 
-    private static bool IsTransient(HttpResponseMessage response) =>
-        (int)response.StatusCode >= 500
-        || response.StatusCode == HttpStatusCode.TooManyRequests
-        || (response.StatusCode == HttpStatusCode.Forbidden
-            && (response.Headers.RetryAfter is not null || Header(response, "x-ratelimit-remaining") == "0"));
+    /// <summary>A 429, or a 403 that is a rate limit rather than a missing permission.</summary>
+    private static async Task<bool> IsRateLimited(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            return true;
+        if (response.StatusCode != HttpStatusCode.Forbidden)
+            return false;
+        if (response.Headers.RetryAfter is not null || Header(response, "x-ratelimit-remaining") == "0")
+            return true;
+        // A secondary limit can come with neither header; only the message tells it from a permission error.
+        // The body is already buffered, so the caller can still read it.
+        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        return body.Contains("secondary rate limit", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static TimeSpan Backoff(int attempt) => TimeSpan.FromSeconds(2 * attempt);
 
-    /// <summary>The wait GitHub asks for (<c>Retry-After</c>, or the rate-limit reset), capped; null if it named none.</summary>
+    /// <summary>
+    /// The wait GitHub asks for: <c>Retry-After</c>, or the rate-limit reset once the quota is used up (the reset header
+    /// is on every response, so it means nothing before then). Null if it named none.
+    /// </summary>
     private static TimeSpan? RetryAfter(HttpResponseMessage response)
     {
         TimeSpan? wait = response.Headers.RetryAfter switch
@@ -175,11 +196,9 @@ internal sealed partial class GitHubApi
             { Date: { } date } => date - DateTimeOffset.UtcNow,
             _ => null,
         };
-        if (wait is null && long.TryParse(Header(response, "x-ratelimit-reset"), out var reset))
+        if (wait is null && Header(response, "x-ratelimit-remaining") == "0" && long.TryParse(Header(response, "x-ratelimit-reset"), out var reset))
             wait = DateTimeOffset.FromUnixTimeSeconds(reset) - DateTimeOffset.UtcNow;
-        if (wait is not { } w)
-            return null;
-        return w < TimeSpan.Zero ? TimeSpan.Zero : w > MaxRetryWait ? MaxRetryWait : w;
+        return wait < TimeSpan.Zero ? TimeSpan.Zero : wait;
     }
 
     private static string? Header(HttpResponseMessage response, string name) =>
@@ -233,7 +252,7 @@ internal sealed partial class GitHubApi
         {
             // Not GitHub's JSON error shape; the status says enough.
         }
-        if (RetryAfter(response) is { } wait && IsTransient(response))
+        if (RetryAfter(response) is { } wait && ((int)response.StatusCode >= 500 || await IsRateLimited(response, ct).ConfigureAwait(false)))
             detail += $"; GitHub asked to wait {Math.Ceiling(wait.TotalSeconds)}s";
         if (Header(response, "x-github-request-id") is { Length: > 0 } id)
             detail += $"; request {id}";

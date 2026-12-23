@@ -101,6 +101,14 @@ public sealed partial class ActionDefinitionTests
             Assert.Matches(ChecksumLine(), entry);
     }
 
+    [Theory]
+    [InlineData("  ")]
+    [InlineData(" *")]
+    public void A_checksum_line_is_accepted_as_sha256sum_writes_it(string separator)
+    {
+        Assert.Matches(ChecksumLine(), new string('a', 64) + separator + "estate-actions-linux-x64");
+    }
+
     [GeneratedRegex(@"^(\s*)(?:- )?run: [|>]")]
     private static partial Regex RunKey();
 
@@ -110,6 +118,6 @@ public sealed partial class ActionDefinitionTests
     [GeneratedRegex(@"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}\z")]
     private static partial Regex PinnedUses();
 
-    [GeneratedRegex(@"^[0-9a-f]{64} \*?estate-actions-(linux-x64|linux-arm64|osx-arm64|win-x64\.exe)\z")]
+    [GeneratedRegex(@"^[0-9a-f]{64} [ *]estate-actions-(linux-x64|linux-arm64|osx-arm64|win-x64\.exe)\z")]
     private static partial Regex ChecksumLine();
 }

@@ -119,7 +119,7 @@ public sealed class ReleaseDraftTests
     }
 
     [Fact]
-    public async Task A_draft_that_never_appears_in_the_list_fails_without_deleting_it()
+    public async Task A_draft_that_never_appears_in_the_list_is_deleted_and_fails()
     {
         var github = new FakeGitHub { ListLag = 1000 };
         var host = Host();
@@ -128,8 +128,8 @@ public sealed class ReleaseDraftTests
         var exit = await Run.Command(Commands.Draft, host, github, delays: delays);
 
         Assert.Equal(1, exit);
-        Assert.Single(github.Releases);
-        Assert.DoesNotContain(github.Requests, r => r.Method == HttpMethod.Delete);
+        Assert.Empty(github.Releases);
+        Assert.Single(github.Requests, r => r.Method == HttpMethod.Delete);
         Assert.Equal(ReleaseDraft.ListAttempts, delays.Count);
         Assert.Equal(TimeSpan.FromSeconds(60), TimeSpan.FromTicks(delays.Sum(d => d.Ticks)));
         Assert.Contains("never appeared in the release list", Assert.Single(host.Errors), StringComparison.Ordinal);
@@ -210,6 +210,62 @@ public sealed class ReleaseDraftTests
         Assert.Equal(0, exit);
         Assert.Single(github.Releases);
         Assert.Equal(TimeSpan.FromSeconds(2), delays[0]);
+    }
+
+    private static async Task<(int Exit, TestHost Host, List<TimeSpan> Delays)> FirstReadFails(
+        System.Net.HttpStatusCode status, string message, params (string Name, string Value)[] headers)
+    {
+        var failures = 1;
+        var github = new FakeGitHub
+        {
+            Fault = (m, _) => m == HttpMethod.Get && failures-- > 0 ? status : null,
+            FaultBody = $$"""{"message":"{{message}}"}""",
+        };
+        foreach (var (name, value) in headers)
+            github.FaultHeaders[name] = value;
+        var host = Host();
+        var delays = new List<TimeSpan>();
+        return (await Run.Command(Commands.Draft, host, github, delays: delays), host, delays);
+    }
+
+    [Theory]
+    [InlineData(System.Net.HttpStatusCode.TooManyRequests, "Too many requests")]
+    [InlineData(System.Net.HttpStatusCode.Forbidden, "You have exceeded a secondary rate limit.")]
+    public async Task A_rate_limit_that_names_no_wait_waits_a_minute(System.Net.HttpStatusCode status, string message)
+    {
+        // The reset header is on every response; with quota left it isn't the wait.
+        var (exit, _, delays) = await FirstReadFails(status, message, ("x-ratelimit-remaining", "4000"), ("x-ratelimit-reset", "4102444800"));
+
+        Assert.Equal(0, exit);
+        Assert.Equal([TimeSpan.FromMinutes(1)], delays);
+    }
+
+    [Fact]
+    public async Task A_requested_wait_is_honoured_in_full()
+    {
+        var (exit, _, delays) = await FirstReadFails(System.Net.HttpStatusCode.TooManyRequests, "slow down", ("Retry-After", "120"));
+
+        Assert.Equal(0, exit);
+        Assert.Equal([TimeSpan.FromSeconds(120)], delays);
+    }
+
+    [Fact]
+    public async Task A_requested_wait_over_the_budget_fails_without_retrying_early()
+    {
+        var (exit, host, delays) = await FirstReadFails(System.Net.HttpStatusCode.TooManyRequests, "slow down", ("Retry-After", "121"));
+
+        Assert.Equal(1, exit);
+        Assert.Empty(delays);
+        Assert.Equal("couldn't list releases (HTTP 429: slow down; GitHub asked to wait 121s)", Assert.Single(host.Errors));
+    }
+
+    [Fact]
+    public async Task A_permission_error_is_not_retried()
+    {
+        var (exit, _, delays) = await FirstReadFails(System.Net.HttpStatusCode.Forbidden, "Resource not accessible by integration", ("x-ratelimit-remaining", "4000"));
+
+        Assert.Equal(1, exit);
+        Assert.Empty(delays);
     }
 
     [Fact]

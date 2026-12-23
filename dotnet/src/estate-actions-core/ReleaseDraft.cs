@@ -44,7 +44,11 @@ internal sealed class ReleaseDraft(GitHubApi github, IActionHost host, Func<Time
             await delay(ListInterval, ct).ConfigureAwait(false);
         }
         if (!listed.Exists(r => r.Id == created.Id))
-            throw new ActionFailure($"the draft {created.Id} for {tag} never appeared in the release list.");
+        {
+            // Left behind, it would block every later run for the tag, or sit beside a racing run's draft.
+            await github.DeleteReleaseAsync(created.Id, ct).ConfigureAwait(false);
+            throw new ActionFailure($"the draft {created.Id} for {tag} never appeared in the release list; deleted it.");
+        }
         if (listed.Count != 1)
         {
             await github.DeleteReleaseAsync(created.Id, ct).ConfigureAwait(false);
